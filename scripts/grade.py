@@ -24,13 +24,16 @@ Why it works this way:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / ".github" / "scripts"))
 
-from bme590.grading.rubric import RUBRIC, points_for, probe_for, score_for  # noqa: E402
+from bme590.grading.rubric import (  # noqa: E402
+    RUBRIC, SHEET_TOTAL, SNAPSHOTS, points_for, probe_for, score_for, snapshot_source,
+)
 
 MARKER = "###GRADE###"
 
@@ -42,20 +45,50 @@ MARKER = "###GRADE###"
 TEMPLATE_MARKERS = ("Save as exercise_",)
 
 
-def run_notebook(path: Path, probe: str):
-    """Execute a submission with the probe appended, and return its results."""
+def insert_snapshots(nb, notebook: str) -> None:
+    """Add a cell after each SNAPSHOTS marker that captures the deck built so far.
+
+    Some asks are about what the student's own execution code built (plates
+    named and placed, the B-D moves), and later cells replace that deck. The
+    snapshot keeps it for the probe.
+    """
     import nbformat
-    from nbclient import NotebookClient
+
+    for marker, key in SNAPSHOTS.get(notebook, []):
+        hits = [i for i, c in enumerate(nb.cells)
+                if c.cell_type == "code" and c.source.strip().startswith(marker)]
+        if hits:
+            nb.cells.insert(hits[-1] + 1, nbformat.v4.new_code_cell(snapshot_source(key)))
+
+
+def prepare(nb, notebook: str, probe: str, snapshots: bool = True) -> None:
+    """Make a notebook gradeable in place: headless, snapshotted, probe appended."""
+    import nbformat
     from check_workshops import neutralize  # the visualiser/sleep neutraliser CI already uses
 
-    nb = nbformat.read(str(path), as_version=4)
+    if snapshots:
+        insert_snapshots(nb, notebook)
     for cell in nb.cells:
         if cell.cell_type == "code":
             if any(m in cell.source for m in TEMPLATE_MARKERS):
                 cell.source = "pass  # .txt submission template, not run"
             else:
-                cell.source = neutralize(cell.source)
+                # neutralize() zeroes a hard-coded `time.sleep(0.5)`, which would
+                # also hide the pause from the checks that ask for one. Scaling it
+                # by SLEEP keeps the notebook fast (SLEEP is 0 while it runs) and
+                # lets a probe that sets SLEEP = 1 see the 0.5 s the student wrote.
+                source = re.sub(r"\btime\.sleep\(\s*(\d+(?:\.\d+)?)\s*\)", r"time.sleep(\1 * SLEEP)", cell.source)
+                cell.source = neutralize(source)
     nb.cells.append(nbformat.v4.new_code_cell(probe))
+
+
+def run_notebook(path: Path, probe: str):
+    """Execute a submission with the probe appended, and return its results."""
+    import nbformat
+    from nbclient import NotebookClient
+
+    nb = nbformat.read(str(path), as_version=4)
+    prepare(nb, path.name, probe)
 
     NotebookClient(
         nb,
@@ -86,11 +119,14 @@ def grade_one(path: Path, quiet: bool = False) -> tuple[int, int, float, int]:
 
     passed = sum(1 for _, ok, _ in results if ok)
     points, available = score_for(path.name, results)
-    print(f"\n{path.name}   ({points_for(path.name)} points at stake)")
+    print(f"\n{path.name}   ({points_for(path.name):g} points autograded)")
     for label, ok, detail in results:
         mark = "PASS" if ok else "FAIL"
         print(f"  {mark}  {label}" + (f"\n          {detail}" if detail and not quiet else ""))
-    print(f"  ----  {passed}/{len(results)} checks passed, {points}/{available} points")
+    print(f"  ----  {passed}/{len(results)} checks passed, {points:g}/{available:g} points")
+    if available < SHEET_TOTAL and not path.name.startswith("05"):
+        print(f"        the other {SHEET_TOTAL - available:g} of {SHEET_TOTAL} gradesheet points "
+              "(figures/GIFs, imports, comments, code quality, write-ups) are graded by hand")
     return (passed, len(results), points, available)
 
 

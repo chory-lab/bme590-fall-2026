@@ -79,6 +79,52 @@ def item_holders(deck) -> list:
     return [r for r in walk(deck) if isinstance(r, ItemizedResource) and getattr(r, "num_items", 0)]
 
 
+def wells_by_slot(deck) -> dict[int, int]:
+    """{slot: positions} for every OT-2 slot holding gridded labware.
+
+    Counts plates, reservoirs *and* tube racks: "the most wells possible" is
+    satisfiable by a tube rack or an aluminium block as well as by a plate, and
+    a count over plates alone reads those slots as empty. Tip racks are not
+    wells, so they are left out.
+    """
+    from pylabrobot.resources import TipRack
+
+    counts: dict[int, int] = {}
+    for r in item_holders(deck):
+        if isinstance(r, TipRack):
+            continue
+        slot = slot_of(deck, r)
+        if slot is not None:
+            counts[slot] = max(counts.get(slot, 0), r.num_items)
+    return counts
+
+
+def carrier_of(resource):
+    """The carrier a plate or tip rack sits on, or None."""
+    from pylabrobot.resources import Carrier
+
+    parent = getattr(resource, "parent", None)
+    while parent is not None and not isinstance(parent, Carrier):
+        parent = getattr(parent, "parent", None)
+    return parent
+
+
+def site_of(resource) -> Optional[int]:
+    """Which site of its carrier a plate or tip rack occupies (0 is the bottom)."""
+    carrier = carrier_of(resource)
+    if carrier is None:
+        return None
+    for index in range(carrier.capacity):
+        if carrier[index].resource is resource:
+            return index
+    return None
+
+
+def on_carrier(carrier) -> list:
+    """What sits on a carrier, bottom site first."""
+    return [carrier[i].resource for i in range(carrier.capacity) if carrier[i].resource is not None]
+
+
 def rail_of(deck, resource) -> Optional[int]:
     """Which STAR rail a resource sits on, or None if it is not on a rail."""
     location = resource.get_absolute_location() if hasattr(resource, "get_absolute_location") else None
